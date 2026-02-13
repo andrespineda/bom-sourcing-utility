@@ -4,8 +4,8 @@
       "Read(C:\\Users\\apineda\\OneDrive\\Documents\\Ambiq\\PCB\\Apollo4_SE_Left_V2\\Apollo4_SE_Left_V2\\production\\Apollo4_SE_bom.csv)",
       "Write",
       "Bash(cd:*)",
-      "Bash(git init:*)",
-      "Bash(git add:*)"
+      "Bash(gh:*)",
+      "WebFetch"
     ]
   }
 }

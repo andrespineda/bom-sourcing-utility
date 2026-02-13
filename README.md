@@ -5,6 +5,7 @@ A Python utility to automatically source electronic components from Digi-Key, Mo
 ## Features
 
 - **Automatic Component Sourcing**: Search for components across multiple suppliers (Digi-Key, Mouser, JLCPCB)
+- **JLCPCB Integration**: Full support for JLCPCB parts search using both official API and free JLCSearch API
 - **Smart Part Selection**: Selects parts with the largest stock quantity at the lowest unit price
 - **Footprint Matching**: Matches components based on value and metric footprint (0201, 0402, 0603, etc.)
 - **Component Type Detection**: Automatically detects resistor, capacitor, inductor, and other component types
@@ -23,7 +24,9 @@ pip install -r requirements.txt
 
 ## API Key Setup
 
-### Digi-Key API
+### Digi-Key API (Optional)
+
+Digi-Key and Mouser are optional for JLCPCB-only sourcing. If you want to use them:
 
 1. Go to [Digi-Key Developers](https://developer.digikey.com/)
 2. Create an account and register an application
@@ -36,7 +39,7 @@ pip install -r requirements.txt
    }
    ```
 
-### Mouser API
+### Mouser API (Optional)
 
 1. Go to [Mouser API](https://api.mouser.com/)
 2. Sign up for a free API key
@@ -47,13 +50,46 @@ pip install -r requirements.txt
    }
    ```
 
-### JLCPCB Parts
+### JLCPCB API
 
-JLCPCB does not have a public API. The utility includes a placeholder for JLCPCB parts search. You have several options:
+You have two options for JLCPCB parts search:
 
-1. **Use the LCSC Parts Database**: Download the LCSC parts database from JLCPCB and integrate it
-2. **Web Scraping**: Implement web scraping (may violate ToS)
-3. **Manual Entry**: Leave JLCPCB fields blank and fill them manually
+#### Option 1: Free JLCSearch API (Recommended)
+
+The utility includes built-in support for the **JLCSearch API** - a free, public API for searching JLCPCB's parts database. No API key required!
+
+Simply leave the `jlcpcb_api_key` field empty in your `config.json`:
+
+```json
+{
+  "jlcpcb_api_key": ""
+}
+```
+
+#### Option 2: Official JLCPCB API
+
+If you have applied for and received a JLCPCB API key:
+
+1. Get your API key from JLCPCB's [API Documentation](https://api.jlcpcb.com/docs/start)
+2. Add it to `config.json`:
+   ```json
+   {
+     "jlcpcb_api_key": "your_jlcpcb_api_key_here"
+   }
+   ```
+
+**Note**: If the official API fails, the utility will automatically fall back to JLCSearch.
+
+### Complete config.json Example
+
+```json
+{
+  "digikey_client_id": "YOUR_DIGIKEY_CLIENT_ID",
+  "digikey_client_secret": "YOUR_DIGIKEY_CLIENT_SECRET",
+  "mouser_api_key": "YOUR_MOUSER_API_KEY",
+  "jlcpcb_api_key": ""
+}
+```
 
 ## Usage
 
@@ -69,6 +105,18 @@ python bom_sourcing.py path/to/your/bom.csv
 python bom_sourcing.py path/to/your/bom.csv --config my_config.json
 ```
 
+### How It Works
+
+The utility uses a smart search strategy:
+
+1. **First**: Checks if an LCSC part already exists in the BOM
+2. **Second**: Searches JLCPCB directly by value and footprint
+3. **Third**: If JLCPCB found, looks up manufacturer details from Digi-Key/Mouser
+4. **Fourth**: If JLCPCB not found, searches Digi-Key and Mouser
+5. **Fifth**: Tries to find JLCPCB equivalents for Digi-Key/Mouser parts
+
+This approach ensures you get LCSC parts whenever possible for easier PCB assembly.
+
 ## Input BOM Format
 
 The utility expects a CSV file with the following columns:
@@ -81,6 +129,7 @@ The utility expects a CSV file with the following columns:
 | CASE CODE (METRIC) | Recommended | Metric case code (0402, 0603, etc.) |
 | Manufacturer_Name | No | If populated, component is skipped |
 | Manufacturer_Part_Number | No | If populated, component is skipped |
+| LCSC Part # | No | If populated, JLCPCB search uses this part number |
 | Description | No | Component description |
 | Datasheet | No | Datasheet URL |
 | Exclude from BOM | No | If populated, component is skipped |
@@ -138,16 +187,41 @@ The utility selects components based on:
 - Oscillators
 - Switches
 
+## JLCPCB API Details
+
+### Free JLCSearch API
+
+The utility uses the JLCSearch API (provided by tscircuit) which offers:
+- Access to over 1.5 million JLCPCB parts
+- Real-time inventory and pricing
+- No API key required
+- Free for all users
+
+**API Endpoint**: `https://jlcsearch.tscircuit.com/components/list.json`
+
+### Official JLCPCB API
+
+The official API provides:
+- Direct access to JLCPCB's parts database
+- Guaranteed data accuracy
+- Rate limits based on your API tier
+
+**Documentation**: [https://api.jlcpcb.com/docs/start](https://api.jlcpcb.com/docs/start)
+
 ## Logging
 
 The utility provides detailed logging:
 
 ```
 2026-02-12 10:00:00 - INFO - Processing BOM file: Apollo4_SE_bom.csv
+2026-02-12 10:00:00 - INFO - Output will be: ...\Apollo4_SE_bom_sourced.csv
+2026-02-12 10:00:00 - INFO - JLCPCB API: JLCSearch (free)
 2026-02-12 10:00:01 - INFO - [1/25] Processing component...
-2026-02-12 10:00:01 - INFO - Sourcing C4,C5,C6,C7,C17,C22,C23,C24,C25: 1uF, footprint: 0201
-2026-02-12 10:00:01 - INFO -   Searching Digi-Key...
-2026-02-12 10:00:03 - INFO -   Found JLCPCB LCSC part: C181054
+2026-02-12 10:00:01 - INFO - Sourcing R10,R11: 100K, footprint: 0402
+2026-02-12 10:00:01 - INFO -   Searching JLCPCB...
+2026-02-12 10:00:02 - INFO -   Found JLCPCB LCSC part: C106224
+2026-02-12 10:00:02 - INFO -   Searching Digi-Key for manufacturer details...
+2026-02-12 10:00:04 - INFO -   Found manufacturer: YAGEO
 ```
 
 ## Example Output Summary
@@ -173,6 +247,12 @@ Make sure `config.json` exists in the same directory as `bom_sourcing.py` with y
 - Check that your API subscription is active
 - Ensure you have the required API permissions
 
+### JLCPCB Search Not Working
+
+- If using the free JLCSearch API, no key is needed - leave it empty
+- If using the official API, verify your API key is valid
+- The utility automatically falls back to JLCSearch if the official API fails
+
 ### No Parts Found
 
 - Verify the component value format (e.g., "100K" not "100 k")
@@ -185,6 +265,13 @@ If you hit rate limits, consider:
 - Adding delays between requests
 - Implementing a request queue
 - Using API caching for repeated searches
+
+## Resources
+
+- [JLCPCB API Documentation](https://api.jlcpcb.com/docs/start)
+- [Digi-Key Developers](https://developer.digikey.com/)
+- [Mouser API](https://api.mouser.com/)
+- [JLCSearch API Documentation](https://docs.tscircuit.com/web-apis/jlcsearch-api)
 
 ## License
 

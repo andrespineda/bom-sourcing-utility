@@ -11,6 +11,7 @@ from typing import Dict, List, Optional, Tuple
 from dataclasses import dataclass
 from pathlib import Path
 import logging
+from urllib.parse import urljoin
 
 # Configure logging
 logging.basicConfig(
@@ -32,6 +33,268 @@ class ComponentInfo:
     unit_price: float = 0.0
 
 
+class JLCPCBClient:
+    """Client for JLCPCB component search using both official API and JLCSearch"""
+
+    def __init__(self, api_key: Optional[str] = None):
+        """
+        Initialize JLCPCB client
+
+        Args:
+            api_key: Optional official JLCPCB API key. If not provided,
+                    uses the free JLCSearch API (no key required)
+        """
+        self.api_key = api_key
+        self.use_official_api = bool(api_key)
+
+        # JLCSearch API (free, no key required)
+        self.jlcsearch_base = "https://jlcsearch.tscircuit.com"
+
+        # Official JLCPCB API (requires key)
+        self.jlcpcb_base = "https://jlcpcb.com/api"
+
+    def search_components(
+        self,
+        search_term: str,
+        package: Optional[str] = None,
+        limit: int = 10
+    ) -> List[Dict]:
+        """
+        Search for components on JLCPCB
+
+        Args:
+            search_term: Component value, part number, or description
+            package: Optional footprint/package filter
+            limit: Maximum number of results
+
+        Returns:
+            List of component dictionaries
+        """
+        if self.use_official_api:
+            return self._search_official_api(search_term, package, limit)
+        else:
+            return self._search_jlcsearch(search_term, package, limit)
+
+    def _search_jlcsearch(
+        self,
+        search_term: str,
+        package: Optional[str] = None,
+        limit: int = 10
+    ) -> List[Dict]:
+        """Search using JLCSearch API (free, no key required)"""
+        try:
+            params = {
+                'search': search_term,
+                'limit': limit,
+                'full': 'true'
+            }
+            if package:
+                params['package'] = package
+
+            response = requests.get(
+                f"{self.jlcsearch_base}/components/list.json",
+                params=params,
+                timeout=30
+            )
+
+            if response.status_code != 200:
+                logger.warning(f"JLCSearch API error: {response.status_code}")
+                return []
+
+            data = response.json()
+            return data.get('components', [])
+
+        except Exception as e:
+            logger.error(f"JLCSearch search error: {e}")
+            return []
+
+    def _search_official_api(
+        self,
+        search_term: str,
+        package: Optional[str] = None,
+        limit: int = 10
+    ) -> List[Dict]:
+        """Search using official JLCPCB API (requires API key)"""
+        try:
+            headers = {
+                'Authorization': f'Bearer {self.api_key}',
+                'Content-Type': 'application/json'
+            }
+
+            # Build search payload
+            payload = {
+                'keyword': search_term,
+                'pageNo': 1,
+                'pageSize': limit
+            }
+
+            if package:
+                payload['package'] = package
+
+            # First try component search endpoint
+            response = requests.post(
+                f"{self.jlcpcb_base}/componentSearch/uploadComponentInfo",
+                headers=headers,
+                json=payload,
+                timeout=30
+            )
+
+            if response.status_code != 200:
+                # Try alternative endpoint
+                response = requests.post(
+                    f"{self.jlcpcb_base}/components/search",
+                    headers=headers,
+                    json=payload,
+                    timeout=30
+                )
+
+            if response.status_code != 200:
+                logger.warning(f"JLCPCB official API error: {response.status_code}")
+                # Fallback to JLCSearch
+                logger.info("Falling back to JLCSearch API")
+                return self._search_jlcsearch(search_term, package, limit)
+
+            data = response.json()
+
+            # Parse response - structure may vary
+            if 'data' in data:
+                return data['data']
+            elif 'components' in data:
+                return data['components']
+            elif isinstance(data, list):
+                return data
+            else:
+                logger.warning(f"Unexpected JLCPCB API response structure: {data}")
+                return []
+
+        except Exception as e:
+            logger.error(f"JLCPCB official API error: {e}")
+            # Fallback to JLCSearch
+            logger.info("Falling back to JLCSearch API")
+            return self._search_jlcsearch(search_term, package, limit)
+
+    def search_by_value_and_footprint(
+        self,
+        value: str,
+        footprint: str,
+        component_type: str
+    ) -> List[Dict]:
+        """
+        Search for components by value and footprint
+
+        Args:
+            value: Component value (e.g., "100K", "1uF")
+            footprint: Metric footprint (e.g., "0402", "0603")
+            component_type: Type of component (resistor, capacitor, etc.)
+
+        Returns:
+            List of matching components
+        """
+        # Build search term
+        search_term = value
+        if component_type:
+            type_keywords = {
+                'resistor': ['resistor', 'res'],
+                'capacitor': ['capacitor', 'cap', 'ceramic'],
+                'inductor': ['inductor', 'ind', 'choke'],
+                'diode': ['diode'],
+                'led': ['led'],
+                'transistor': ['transistor', 'mosfet', 'bjt'],
+                'ic': ['ic', 'integrated circuit'],
+                'oscillator': ['oscillator', 'crystal', 'xtal'],
+            }
+            keywords = type_keywords.get(component_type.lower(), [])
+            if keywords:
+                search_term = f"{keywords[0]} {value}"
+
+        return self.search_components(search_term, footprint)
+
+    def get_component_by_lcsc(self, lcsc_part: str) -> Optional[Dict]:
+        """
+        Get component details by LCSC part number
+
+        Args:
+            lcsc_part: LCSC part number (e.g., "C181054")
+
+        Returns:
+            Component dictionary or None
+        """
+        try:
+            if self.use_official_api:
+                # Try official API
+                headers = {
+                    'Authorization': f'Bearer {self.api_key}',
+                    'Content-Type': 'application/json'
+                }
+                response = requests.get(
+                    f"{self.jlcpcb_base}/components/{lcsc_part}",
+                    headers=headers,
+                    timeout=30
+                )
+                if response.status_code == 200:
+                    return response.json()
+
+            # Use JLCSearch as fallback or primary
+            components = self.search_components(lcsc_part, limit=1)
+            if components:
+                return components[0]
+
+        except Exception as e:
+            logger.error(f"Error getting LCSC part {lcsc_part}: {e}")
+
+        return None
+
+    def select_best_part(self, components: List[Dict]) -> Optional[Dict]:
+        """
+        Select best part from results based on stock and price
+
+        Args:
+            components: List of component dictionaries
+
+        Returns:
+            Best component or None
+        """
+        if not components:
+            return None
+
+        # Filter for in-stock parts
+        in_stock = []
+        for comp in components:
+            stock = 0
+            if 'stock' in comp:
+                try:
+                    stock = int(comp['stock'])
+                except (ValueError, TypeError):
+                    pass
+            elif 'stockQty' in comp:
+                try:
+                    stock = int(comp['stockQty'])
+                except (ValueError, TypeError):
+                    pass
+
+            if stock > 0:
+                comp['_stock'] = stock
+                in_stock.append(comp)
+
+        if not in_stock:
+            # Return first available part if no stock
+            return components[0]
+
+        # Sort by stock (descending), then by price (ascending)
+        def sort_key(comp):
+            stock = comp.get('_stock', 0)
+            price = 0.0
+            if 'price' in comp:
+                try:
+                    price = float(str(comp['price']).replace(',', ''))
+                except (ValueError, TypeError):
+                    pass
+            return (-stock, price)
+
+        in_stock.sort(key=sort_key)
+        return in_stock[0]
+
+
 class BOMSourcingUtility:
     """Main class for BOM sourcing operations"""
 
@@ -44,7 +307,11 @@ class BOMSourcingUtility:
         # API endpoints
         self.digikey_api_base = "https://api.digikey.com"
         self.mouser_api_base = "https://api.mouser.com/api/v1"
-        self.jlcpcb_parts_url = "https://jlcpcb.com/parts/componentSearch"
+
+        # Initialize JLCPCB client
+        self.jlcpcb_client = JLCPCBClient(
+            api_key=self.config.get('jlcpcb_api_key')
+        )
 
     def _load_config(self, config_file: str) -> dict:
         """Load API configuration from file"""
@@ -273,32 +540,98 @@ class BOMSourcingUtility:
                       manufacturer: str = "", mfg_part: str = "") -> Optional[ComponentInfo]:
         """
         Search for components on JLCPCB parts database
-        Returns ComponentInfo with LCSC part number if found
+
+        Args:
+            value: Component value
+            footprint: Metric footprint size
+            component_type: Type of component
+            manufacturer: Manufacturer name (optional)
+            mfg_part: Manufacturer part number (optional)
+
+        Returns:
+            ComponentInfo with LCSC part number if found
         """
         try:
-            # Build search query
-            search_term = value
-            if manufacturer:
-                search_term = f"{manufacturer} {mfg_part}"
+            best_match = None
 
-            # JLCPCB doesn't have a public API, so we'll need to use web scraping
-            # or use their offline parts database if available
-            # For now, this is a placeholder for the actual implementation
-
-            # Search priority: match by manufacturer part number first, then by value/footprint
+            # First try to match by manufacturer part number if provided
             if mfg_part:
-                # Try to find exact match by manufacturer part number
-                pass
+                logger.debug(f"  JLCPCB: Searching by MFG part: {mfg_part}")
+                search_term = mfg_part
+                if manufacturer:
+                    search_term = f"{manufacturer} {mfg_part}"
 
-            # Search by value and footprint
-            pass
+                components = self.jlcpcb_client.search_components(
+                    search_term=search_term,
+                    limit=10
+                )
 
-            # Note: Implementing JLCPCB search requires:
-            # 1. Either web scraping (may violate ToS)
-            # 2. Using their official API (requires partnership)
-            # 3. Downloading and using their offline parts database
+                if components:
+                    best_match = self.jlcpcb_client.select_best_part(components)
 
-            logger.info(f"JLCPCB search for {value} {footprint} - requires implementation")
+            # If no match by part number, try by value and footprint
+            if not best_match:
+                logger.debug(f"  JLCPCB: Searching by value '{value}' and footprint '{footprint}'")
+                components = self.jlcpcb_client.search_by_value_and_footprint(
+                    value=value,
+                    footprint=footprint,
+                    component_type=component_type
+                )
+
+                if components:
+                    best_match = self.jlcpcb_client.select_best_part(components)
+
+            # If still no match, try just value
+            if not best_match:
+                logger.debug(f"  JLCPCB: Searching by value only: {value}")
+                components = self.jlcpcb_client.search_components(
+                    search_term=value,
+                    limit=10
+                )
+
+                if components:
+                    best_match = self.jlcpcb_client.select_best_part(components)
+
+            if best_match:
+                # Extract component information
+                lcsc_part = ""
+                if 'lcsc' in best_match:
+                    lcsc_part = f"C{best_match['lcsc']}" if str(best_match['lcsc']).isdigit() else str(best_match['lcsc'])
+                elif 'lcscCode' in best_match:
+                    lcsc_part = best_match['lcscCode']
+
+                stock = 0
+                if 'stock' in best_match:
+                    try:
+                        stock = int(best_match['stock'])
+                    except (ValueError, TypeError):
+                        pass
+                elif 'stockQty' in best_match:
+                    try:
+                        stock = int(best_match['stockQty'])
+                    except (ValueError, TypeError):
+                        pass
+
+                price = 0.0
+                if 'price' in best_match:
+                    try:
+                        price = float(str(best_match['price']).replace(',', ''))
+                    except (ValueError, TypeError):
+                        pass
+
+                mfr = best_match.get('mfr', best_match.get('manufacturer', best_match.get('Manufacturer', '')))
+                desc = best_match.get('description', best_match.get('Description', ''))
+
+                return ComponentInfo(
+                    manufacturer=mfr,
+                    part_number=best_match.get('mfrPartNo', ''),
+                    description=desc,
+                    datasheet='',
+                    lcsc_part=lcsc_part,
+                    stock_quantity=stock,
+                    unit_price=price
+                )
+
             return None
 
         except Exception as e:
@@ -416,8 +749,9 @@ class BOMSourcingUtility:
         case_code = row.get('CASE CODE (METRIC)', '')
         existing_mfg = row.get('Manufacturer_Name', '')
         existing_part = row.get('Manufacturer_Part_Number', '')
+        existing_lcsc = row.get('LCSC Part #', '').strip()
 
-        # Skip if already populated
+        # Skip if already populated with manufacturer info
         if existing_mfg and existing_part and existing_mfg.strip():
             logger.info(f"Skipping {reference} - already has manufacturer info")
             self.parts_found += 1
@@ -437,7 +771,52 @@ class BOMSourcingUtility:
 
         logger.info(f"Sourcing {reference}: {value}, footprint: {metric_footprint}")
 
-        # Try Digi-Key first
+        # First check if we already have an LCSC part
+        if existing_lcsc:
+            logger.info(f"  Found existing LCSC part: {existing_lcsc}")
+            # Try Digi-Key and Mouser to get manufacturer details
+            logger.info("  Searching Digi-Key...")
+            component_info = self.search_digikey(value, metric_footprint, component_type)
+
+            if not component_info:
+                logger.info("  Searching Mouser...")
+                component_info = self.search_mouser(value, metric_footprint, component_type)
+
+            if component_info:
+                component_info.lcsc_part = existing_lcsc
+                logger.info(f"  Found manufacturer: {component_info.manufacturer}")
+                self.parts_found += 1
+                return component_info
+            else:
+                # Create ComponentInfo with just LCSC part
+                self.parts_found += 1
+                return ComponentInfo(lcsc_part=existing_lcsc)
+
+        # Try JLCPCB first for quick sourcing
+        logger.info("  Searching JLCPCB...")
+        jlcpcb_info = self.search_jlcpcb(value, metric_footprint, component_type)
+
+        if jlcpcb_info and jlcpcb_info.lcsc_part:
+            logger.info(f"  Found JLCPCB LCSC part: {jlcpcb_info.lcsc_part}")
+            # Try to get manufacturer details from Digi-Key or Mouser
+            if not jlcpcb_info.manufacturer or not jlcpcb_info.part_number:
+                logger.info("  Searching Digi-Key for manufacturer details...")
+                component_info = self.search_digikey(value, metric_footprint, component_type)
+
+                if not component_info:
+                    logger.info("  Searching Mouser for manufacturer details...")
+                    component_info = self.search_mouser(value, metric_footprint, component_type)
+
+                if component_info:
+                    jlcpcb_info.manufacturer = component_info.manufacturer
+                    jlcpcb_info.part_number = component_info.part_number
+                    jlcpcb_info.description = component_info.description
+                    jlcpcb_info.datasheet = component_info.datasheet
+
+            self.parts_found += 1
+            return jlcpcb_info
+
+        # If JLCPCB not found, try Digi-Key
         logger.info("  Searching Digi-Key...")
         component_info = self.search_digikey(value, metric_footprint, component_type)
 
@@ -476,6 +855,7 @@ class BOMSourcingUtility:
 
         logger.info(f"Processing BOM file: {input_path}")
         logger.info(f"Output will be: {output_path}")
+        logger.info(f"JLCPCB API: {'Official (with key)' if self.jlcpcb_client.use_official_api else 'JLCSearch (free)'}")
 
         # Read input BOM
         with open(input_path, 'r', encoding='utf-8') as f:
@@ -490,10 +870,14 @@ class BOMSourcingUtility:
 
             if component_info:
                 # Update the row with found information
-                row['Manufacturer_Name'] = component_info.manufacturer
-                row['Manufacturer_Part_Number'] = component_info.part_number
-                row['Description'] = component_info.description
-                row['Datasheet'] = component_info.datasheet
+                if component_info.manufacturer:
+                    row['Manufacturer_Name'] = component_info.manufacturer
+                if component_info.part_number:
+                    row['Manufacturer_Part_Number'] = component_info.part_number
+                if component_info.description:
+                    row['Description'] = component_info.description
+                if component_info.datasheet:
+                    row['Datasheet'] = component_info.datasheet
                 if component_info.lcsc_part:
                     row['LCSC Part #'] = component_info.lcsc_part
                     row['JLCPCB Part #'] = component_info.lcsc_part
